@@ -1,0 +1,20 @@
+{
+  "name": "rex-agent-team",
+  "interface": {
+    "displayName": "Rex Agent Team"
+  },
+  "plugins": [
+    {
+      "name": "rex-agent-team",
+      "source": {
+        "source": "local",
+        "path": "./plugins/rex-agent-team"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
