@@ -31,7 +31,7 @@ Start a new Codex session and select `rex-agent-team` in the skills picker. The 
 
 ## Example request
 
-> Use rex-agent-team. Start a Pi worker named developer and a Codex worker named reviewer. Ask developer to propose a fix for the failing test. Ask reviewer to check the proposal for edge cases. Relay feedback and summarize their conclusions. Don't edit files yet.
+> Use rex-agent-team to build a website about New York City history. Start four agents: `architect`, `ui-designer`, `builder`, and `reviewer`.
 
 Only the original leader can address its registered workers through the helper. Workers share the project directory, not isolated copies. Avoid concurrent edits to the same files. Keep secrets out of prompts: role instructions are displayed, saved locally and may appear in process arguments. Team membership is not a security sandbox.
 
