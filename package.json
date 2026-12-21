@@ -1,6 +1,6 @@
 {
   "name": "rex-agent-team",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Coordinate Pi and Codex workers in Rex terminal panes.",
   "keywords": [
     "pi-package"
