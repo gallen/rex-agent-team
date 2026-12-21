@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Manage named Pi and Codex workers in the current Rex window."""
 import argparse
 from datetime import datetime
@@ -10,7 +11,9 @@ import shutil
 import signal
 import subprocess as sp
 import sys
+from tempfile import TemporaryDirectory
 import time
+from urllib.parse import unquote, urlsplit
 import uuid
 
 
@@ -245,24 +248,117 @@ def message(target, agent, args, file, member):
             events.wait()
 
 
-def team():
-    if not shutil.which('rex'):
-        raise SystemExit('Rex CLI not found on PATH. Install Rex (https://www.superlogical.com/rex) and start Pi or Codex inside it.')
-    if not os.getenv('REX_BLOCK'):
-        raise SystemExit('Not in a Rex pane. Start Pi or Codex inside Rex.')
-    here = rex('whoami', '--json')
-    leader = here.get('block_id')
-    worker = os.getenv('REX_TEAM_WORKER') or os.getenv('REX_CHAT_WORKER')
-    if not leader or leader != os.getenv('REX_BLOCK') or worker:
+def registry():
+    return Path.home() / '.local/state/rex-agent-team'
+
+
+def context():
+    if os.getenv('REX_TEAM_WORKER') or os.getenv('REX_CHAT_WORKER'):
         raise SystemExit('Run from the original leader pane, not a worker.')
+    hint = 'From a Rex shell, run rex-team codex for a Codex leader, or rex-team pi for Pi.'
+    if not shutil.which('rex'):
+        raise SystemExit('Rex CLI missing from this shell’s PATH. Check https://www.superlogical.com/rex. ' + hint)
+    if not os.getenv('REX_BLOCK'):
+        raise SystemExit('This shell lacks REX_BLOCK. A shared Codex daemon may lose pane context. ' + hint)
+    try:
+        here = rex('--autostart=false', 'whoami', '--json')
+    except sp.CalledProcessError:
+        raise SystemExit('Cannot reach the Rex server. Check the socket permissions and server. ' + hint)
+    if here.get('block_id') != os.environ['REX_BLOCK']:
+        raise SystemExit('Rex reported a different pane. ' + hint)
+    return here
+
+
+def local_socket(here):
+    url = urlsplit(here['endpoint'])
+    path = Path(unquote(url.path))
+    if url.scheme != 'unix' or url.netloc or not path.is_absolute() or not path.is_socket():
+        raise SystemExit('Expected a local Rex Unix socket. Refusing to grant access.')
+    return path.resolve()
+
+
+def team():
+    here = context()
+    leader = here['block_id']
     owner = status(['-s', here['session_id'], '-b', leader])
     if not owner:
         raise SystemExit('Run from a foreground Pi or Codex leader in Rex.')
     # Keep the allowlist outside the working tree and scope it to this agent process.
     key = f"{uuid.UUID(leader.split(':')[1])}-{owner['owner']['pid']}"
-    folder = Path.home() / '.local/state/rex-agent-team' / key
+    folder = registry() / key
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     return here, folder
+
+
+def doctor():
+    print('Python:', sys.version.split()[0])
+    for app in ('rex', 'pi', 'codex'):
+        print(f'{app}:', shutil.which(app) or 'not found on PATH')
+    here = context()
+    print('Rex pane:', here['block_id'])
+    print('Rex socket:', local_socket(here))
+    target = ['-s', here['session_id'], '-b', here['block_id']]
+    call(target, 'program_status')
+    call(target, 'program_resume_records')
+    print('Rex status and resume queries: available')
+    registry().mkdir(mode=0o700, parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=registry()):
+        print('Team registry writable:', registry())
+    if not any(shutil.which(app) for app in ('pi', 'codex')):
+        raise SystemExit('Install Pi or Codex before starting a team.')
+
+
+def setup():
+    link = Path.home() / '.local/bin/rex-team'
+    script = Path(__file__).resolve()
+    if not os.access(script, os.X_OK):
+        raise SystemExit(f'{script} is not executable. Use python3 {script} directly.')
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if not (link.is_symlink() and link.resolve() == script):
+        if link.exists() or link.is_symlink():
+            raise SystemExit(f'Refusing to overwrite {link}.')
+        link.symlink_to(script)
+    print(f'Launcher: {link} -> {script}')
+    if shutil.which('rex-team') != str(link):
+        print(f'Use {link} directly or put {link.parent} first on PATH.')
+
+
+def codex_options(socket, state):
+    # Use a per-launch profile so existing named profiles cannot add grants.
+    profile = 'rex-team-' + uuid.uuid4().hex
+    prefix = f'permissions.{profile}'
+    return ['--no-daemon', '-c', f'default_permissions="{profile}"',
+            '-c', f'{prefix}.extends=":read-only"',
+            '-c', f'{prefix}.filesystem={{{json.dumps(str(state), ensure_ascii=False)}="write"}}',
+            '-c', f'{prefix}.network.enabled=true',
+            '-c', f'{prefix}.network.domains={{}}',
+            '-c', f'{prefix}.network.unix_sockets={{{json.dumps(str(socket), ensure_ascii=False)}="allow"}}']
+
+
+def run_leader(app):
+    here = context()
+    executable = shutil.which(app)
+    if not executable:
+        raise SystemExit(f'{app} not found on PATH.')
+    command = [executable]
+    if app == 'codex':
+        if sys.platform != 'darwin':
+            raise SystemExit('The Codex socket permission launcher currently supports macOS only.')
+        socket = local_socket(here)
+        state = registry()
+        if state.resolve() != state:
+            raise SystemExit('Refusing to grant writes to a redirected team registry.')
+        if not sys.stdin.isatty():
+            raise SystemExit('Start rex-team codex from an interactive Rex shell to review permissions.')
+        print(f'Codex leader: {executable} --no-daemon\n'
+              f'Allow writes to: {state}\nAllow Rex socket: {socket}\n'
+              'The project is read-only for direct shell commands, but Rex can run commands '
+              'in other panes outside this sandbox. Only continue for trusted tasks.')
+        if input('Grant these permissions for this launch? [y/N] ').strip().lower() not in ('y', 'yes'):
+            raise SystemExit('Cancelled. Codex was not started.')
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        command.extend(codex_options(socket, state))
+    os.execv(executable, command)
 
 
 def launch(here, name, file, member):
@@ -328,6 +424,11 @@ def worker(here, member, panes):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
+    sub.add_parser('doctor', help='Check this shell’s Rex access and registry permissions')
+    sub.add_parser('setup', help='Link rex-team in ~/.local/bin without changing shell settings')
+    sub.add_parser('pi', help='Launch a Pi leader in this pane')
+    sub.add_parser('codex', help='Launch a Codex leader with temporary Rex permissions (macOS)')
+    sub.add_parser('launch', help='Launch a leader').add_argument('agent', choices=['pi', 'codex'])
     sub.add_parser('list')
     for action in ('start', 'status', 'read', 'send', 'ask', 'close', 'resume', 'remove'):
         cmd = sub.add_parser(action)
@@ -340,6 +441,12 @@ def main():
         if action == 'ask':
             cmd.add_argument('--timeout', type=int, default=120)
     args = parser.parse_args()
+    if args.action == 'setup':
+        return setup()
+    if args.action == 'doctor':
+        return doctor()
+    if args.action in ('pi', 'codex', 'launch'):
+        return run_leader(args.agent if args.action == 'launch' else args.action)
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', getattr(args, 'name', 'list')):
         parser.error('Use a simple agent name, not a session or block ID.')
     if hasattr(args, 'message') and not args.message.strip():
@@ -414,5 +521,7 @@ if __name__ == '__main__':
     signal.signal(signal.SIGALRM, lambda *_: sys.exit('Timed out. Check peer status before retrying.'))
     try:
         main()
+    except PermissionError as error:
+        sys.exit(f'{error}. Check filesystem permissions; for a Codex leader, run rex-team codex in Rex.')
     except (OSError, ValueError, sp.CalledProcessError) as error:
         sys.exit(str(error))

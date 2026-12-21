@@ -8,7 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from team import launch, main, read_reply, reply, saved_id, session_file, team, worker
+from team import (launch, local_socket, main, read_reply, reply, run_leader,
+                  saved_id, session_file, setup, team, worker)
 
 
 user = {'role': 'user', 'content': [{'text': '[test] hello'}]}
@@ -48,6 +49,41 @@ with patch('team.shutil.which', return_value='/bin/rex'), patch.dict(os.environ,
 with patch('team.shutil.which', return_value='/bin/rex'), patch('team.rex', return_value=here), \
         patch.dict(os.environ, REX_BLOCK='leader', REX_TEAM_WORKER='1'):
     rejected(team)
+
+with TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp), patch('builtins.print'):
+    setup()
+    setup()
+    link = Path(tmp) / '.local/bin/rex-team'
+    assert link.is_symlink() and link.resolve() == Path(__file__).with_name('team.py').resolve()
+    link.unlink()
+    link.write_text('existing')
+    rejected(setup)
+    assert link.read_text() == 'existing'
+
+    socket = Path(tmp).resolve() / 'Application Support/rex.sock'
+    with patch.object(Path, 'is_socket', return_value=True):
+        assert local_socket({'endpoint': socket.as_uri().replace('file:', 'unix:')}) == socket
+        rejected(local_socket, {'endpoint': 'https://example.invalid/socket'})
+    state = Path(tmp).resolve() / '.local/state/rex-agent-team'
+    with patch('team.context', return_value=here), patch('team.local_socket', return_value=socket), \
+            patch('team.shutil.which', side_effect=lambda app: '/bin/' + app), \
+            patch('team.sys.platform', 'darwin'), patch('team.sys.stdin.isatty', return_value=True), \
+            patch('team.registry', return_value=state), patch('team.os.execv') as launch_command:
+        with patch('builtins.input', return_value=''):
+            rejected(run_leader, 'codex')
+        launch_command.assert_not_called()
+        assert not state.exists()
+        with patch('builtins.input', return_value='yes'):
+            run_leader('codex')
+        command = launch_command.call_args.args[1]
+        assert command[:2] == ['/bin/codex', '--no-daemon']
+        assert any(x.endswith('.extends=":read-only"') for x in command)
+        assert any(x.endswith(f'.network.unix_sockets={{"{socket}"="allow"}}') for x in command)
+        assert any(x.endswith(f'.filesystem={{"{state}"="write"}}') for x in command)
+        assert any(x.endswith('.network.domains={}') for x in command)
+        assert not any('dangerous' in x for x in command)
+        run_leader('pi')
+        launch_command.assert_called_with('/bin/pi', ['/bin/pi'])
 
 member = dict(block='worker', app='pi', window='window', pid=42)
 panes = {'worker': 'window'}

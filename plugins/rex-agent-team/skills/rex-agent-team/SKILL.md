@@ -20,6 +20,12 @@ python3 "$team" send developer 'Reviewer recommends an error. Explain how you wo
 python3 "$team" read developer
 ```
 
+## Leader startup and diagnostics
+
+- If Rex is missing from PATH, `REX_BLOCK` is absent, or a socket or registry operation is denied, run `python3 "$team" doctor` in the failing shell. Report what failed. A missing pane variable in a Codex command shell does not establish where its visible UI runs.
+- Tell the user to start the leader from a normal interactive Rex shell in the project directory. On macOS, `rex-team codex` disables the shared daemon and asks to grant the local Rex socket and registry writes for that launch. This socket can control other terminals outside the sandbox. `rex-team pi` starts Pi normally.
+- If the launcher isn't installed, give the equivalent command using the absolute helper path, e.g. `python3 "/path/to/scripts/team.py" codex`. Optional `setup` links the executable into `~/.local/bin`. Do not run setup without permission, approve access on the user's behalf, or relaunch from inside the failing agent. Never pass leader permissions to workers.
+
 ## Leader: coordinate only
 
 While leading a team, plan the work, define acceptance criteria, assign tasks, coordinate dependencies, relay feedback and report to the user. Use tools only for team management and communication.
